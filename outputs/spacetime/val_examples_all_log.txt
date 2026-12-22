@@ -1,0 +1,20 @@
+cnn3d_final AP@10 0.714, threshold 0.463; cnn3d_st AP@10 0.740, threshold 0.366
+  close pair: found by cnn3d_st, missed by cnn3d_final               2016-09-05 18:00
+  already burning: new fire next to an active one, found by cnn3d_st 2016-09-05 06:00
+  outbreak (most targets)                                            2016-08-07 06:00
+  fresh, isolated fire, found by both                                2016-08-02 06:00
+  missed by cnn3d_st                                                 2016-07-23 18:00
+  false alarm of cnn3d_st (no target)                                2015-05-19 06:00
+  random period with a target                                        2015-03-25 06:00
+  random period with a target                                        2015-08-05 06:00
+figure: figures/spacetime/val_examples_all_1.png
+figure: figures/spacetime/val_examples_all_2.png
+figure: figures/spacetime/cases_all/1_close_pair.png
+figure: figures/spacetime/cases_all/2_already_burning.png
+figure: figures/spacetime/cases_all/3_outbreak.png
+figure: figures/spacetime/cases_all/4_fresh_isolated_fire_found_by_both.png
+figure: figures/spacetime/cases_all/5_missed_by_cnn3d_st.png
+figure: figures/spacetime/cases_all/6_false_alarm_of_cnn3d_st.png
+figure: figures/spacetime/cases_all/7_random_period_with_a_target.png
+figure: figures/spacetime/cases_all/8_random_period_with_a_target.png
+written: outputs/spacetime/val_examples_all.csv

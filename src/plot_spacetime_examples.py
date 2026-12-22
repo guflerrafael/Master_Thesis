@@ -22,8 +22,14 @@ Positions in the sensor frame, as the maps.
 Run from the repository root:
   .venv/bin/python src/plot_spacetime_examples.py
 Outputs: figures/spacetime/val_examples_{1,2}.png, outputs/spacetime/val_examples.csv
+With the all-years dev runs (notes.md 9.15-9.16, both trained without 2015-2016), one figure per case:
+  .venv/bin/python src/plot_spacetime_examples.py --st ablations_all/cnn3d_st_all_s0 \
+      --final ablations_all/cnn3d_final_all_s0 --name all --per-case
+Outputs: figures/spacetime/val_examples_all_{1,2}.png, figures/spacetime/cases_all/<n>_<case>.png,
+outputs/spacetime/val_examples_all.csv
 """
 import argparse
+import re
 
 import matplotlib
 matplotlib.use("Agg")
@@ -230,7 +236,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--st", default="ablations_st/cnn3d_st_s0")
     ap.add_argument("--final", default="ablations_georef/cnn3d_final_s0")
+    ap.add_argument("--name", default="", help="suffix of the output names (val_examples_<name>_1.png, ...)")
+    ap.add_argument("--per-case", action="store_true",
+                    help="also one figure per case in figures/spacetime/cases[_<name>]/ (for slides)")
     args = ap.parse_args()
+    tag = f"_{args.name}" if args.name else ""
     device = get_device()
     data = FireData()
     assert data.georef_fix, "expects the geo-referencing-corrected build (6.12)"
@@ -266,9 +276,16 @@ def main():
     rows = []
     for n, part in enumerate((cases[:4], cases[4:]), 1):
         rows += plot_rows(part, data, tg, maps_f, maps_s, (f_sc, f_thr), (s_sc, s_thr), cfg_f, bi, bj,
-                          fig_dir / f"val_examples_{n}.png")
-    pd.DataFrame(rows).assign(threshold_st=s_thr, threshold_final=f_thr).to_csv(out_dir / "val_examples.csv", index=False)
-    print("written: outputs/spacetime/val_examples.csv")
+                          fig_dir / f"val_examples{tag}_{n}.png")
+    if args.per_case:
+        case_dir = fig_dir / f"cases{tag}"
+        case_dir.mkdir(exist_ok=True)
+        for n, case in enumerate(cases, 1):
+            slug = re.sub(r"[^a-z0-9]+", "_", case[0].split(":")[0].split("(")[0].lower()).strip("_")
+            plot_rows([case], data, tg, maps_f, maps_s, (f_sc, f_thr), (s_sc, s_thr), cfg_f, bi, bj,
+                      case_dir / f"{n}_{slug}.png")
+    pd.DataFrame(rows).assign(threshold_st=s_thr, threshold_final=f_thr).to_csv(out_dir / f"val_examples{tag}.csv", index=False)
+    print(f"written: outputs/spacetime/val_examples{tag}.csv")
 
 
 if __name__ == "__main__":

@@ -3,11 +3,15 @@
   figures/pipeline/pipeline_overview.png / .pdf   raw files -> labels / inputs -> model -> scores
   figures/model/model_convlstm.png / .pdf         ConvLSTM (conv_final): input, layers, target, output
   figures/model/model_cnn3d.png / .pdf            3D CNN (cnn3d_final): input, layers, target, output
-  figures/model/model_cnn3d_st.png / .pdf         planned space-time 3D CNN (notes 6.19): hourly output, shown with targets
+  figures/model/model_cnn3d_st.png / .pdf         space-time 3D CNN (cnn3d_st, notes 9.10): hourly output
+  figures/model/model_cnn3d_st_detail.png / .pdf  cnn3d_st in detail: inputs, shapes and parameters of every block,
+                                                   hourly output and decoding (no 2D comparison)
 
 The model figures show real data: one validation period (2016-08-06 06 UTC, 32 x 32 crop around a
 target), its target heatmap, and the prediction of the seed-0 checkpoint of each model
-(ablations_georef/conv_final_s0, ablations_georef/cnn3d_final_s0).
+(ablations_georef/conv_final_s0, ablations_georef/cnn3d_final_s0). The space-time figure shows a close
+pair of another validation period (2016-08-20 06 UTC) and the hourly prediction of
+ablations_all/cnn3d_st_all_s0 next to ablations_all/cnn3d_final_all_s0 (both trained without 2015-2016).
 Parameter counts are read from src/model.py.
 
 Run from the repository root:
@@ -24,7 +28,7 @@ from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Rectangle
 import eda_figures as E
 from dataset import FireData, crop_origin
 from model import build_model
-from train import DEFAULTS, features, get_device, load_model, static_crop
+from train import DEFAULTS, decode, features, get_device, heatmap_to_points, load_model, predict_maps, static_crop
 
 FIG_P = E.ROOT / "figures" / "pipeline"
 FIG_M = E.ROOT / "figures" / "model"
@@ -262,11 +266,12 @@ def fig_model(kind):
     print(f"figure: figures/model/{M['out']}.png / .pdf ({n_par:,} parameters)")
 
 
-# ---------------------------------------------------------------- planned space-time model
+# ---------------------------------------------------------------- space-time model
 
 ST_PERIOD = pd.Timestamp("2016-08-20 06:00", tz="UTC")   # validation: two targets 0.8 cells apart, 4 h apart
 ST_SIGMA_T = 1.0                                         # target width in time [h]
-ST_PARAMS = "≈ 140k"                                     # prototype benchmark (notes 6.19); read from model.py once built
+ST_CKPT, ST_CKPT_2D = "ablations_all/cnn3d_st_all_s0", "ablations_all/cnn3d_final_all_s0"   # never saw 2015-2016
+ST_VMAX = 0.5                                            # colour scale of the predicted probability
 
 
 def time_bar(ax, x, y, w, n, a, b, h=0.17, label_txt=None):
@@ -299,15 +304,39 @@ def st_example():
         for k in range(12):
             y3d[k] = np.maximum(y3d[k], sp * np.exp(-((k + 0.5 - q.t_h) ** 2) / (2 * ST_SIGMA_T ** 2)))
     pair = tg.iloc[[a, b]].sort_values("t_h")
-    return first_h, y3d, y2d[i0:i0 + s, j0:j0 + s], pair.assign(i_loc=pair["i_f"] - i0, j_loc=pair["j_f"] - j0)
+    pred = st_predictions(data, i0, j0, s, pair)
+    return first_h, y3d, y2d[i0:i0 + s, j0:j0 + s], pair.assign(i_loc=pair["i_f"] - i0, j_loc=pair["j_f"] - j0), pred
+
+
+def st_predictions(data, i0, j0, s, pair):
+    """Hourly map of ST_CKPT and 2D map of ST_CKPT_2D on the crop, the 3D peak (hour, score) nearest each
+    target of the pair, the 2D peaks inside the crop and the parameter count of cnn3d_st."""
+    device = get_device()
+    m3, cfg3, _ = load_model(ST_CKPT, device)
+    m2, cfg2, _ = load_model(ST_CKPT_2D, device)
+    p3, _ = predict_maps(m3, data, [ST_PERIOD], cfg3, device)[ST_PERIOD]
+    p2 = predict_maps(m2, data, [ST_PERIOD], cfg2, device)[ST_PERIOD]
+    fi, fj, sc, th = decode((p3, None), decode="3d")
+    peaks = []
+    for q in pair.itertuples():
+        k = np.argmin(np.hypot(fi - q.i_f, fj - q.j_f) + np.abs(th - q.t_h))
+        peaks.append((th[k], sc[k]))
+    gi, gj, gs = heatmap_to_points(p2)
+    near = np.zeros(len(gi), bool)                       # 2D peaks within 2 cells of either fire of the pair
+    for q in pair.itertuples():
+        near |= np.hypot(gi - q.i_f, gj - q.j_f) <= 2
+    return dict(p3=p3[:, i0:i0 + s, j0:j0 + s], p2=p2[i0:i0 + s, j0:j0 + s], peaks=peaks,
+                n2d=int(near.sum()), s2d=gs[near].max() if near.any() else np.nan,
+                n_par=sum(p.numel() for p in m3.parameters()), n_par2=sum(p.numel() for p in m2.parameters()),
+                n_aux=sum(p.numel() for n, p in m3.named_parameters() if n.startswith("head2d")))
 
 
 def fig_model_st():
-    first_h, y3d, y2d, pair = st_example()
+    first_h, y3d, y2d, pair, pred = st_example()
     W, H = 18, 9.6
     fig = plt.figure(figsize=(W, H))
     ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, W); ax.set_ylim(0, H); ax.axis("off")
-    ax.text(0.2, 9.45, "Planned: space–time 3D CNN (cnn3d_st): one ignition map per hour of the 12 h period",
+    ax.text(0.2, 9.45, "Space–time 3D CNN (cnn3d_st): one ignition map per hour of the 12 h period",
             fontsize=14, weight="bold", va="top", color=E.INK)
     ax.text(0.2, 9.0, "Same encoder as cnn3d_final. New: a decoder brings the time axis back to hourly steps, "
                       "so the output keeps the hour of each ignition instead of pooling time away.",
@@ -366,42 +395,184 @@ def fig_model_st():
     time_bar(ax, xh + 0.15, ye[0] + 0.18, hw - 0.3, 24, 6, 18)
     arrow(ax, (xd + bw, ye[0] + bh / 2), (xh, ye[0] + bh / 2), ICNF_EDGE)
     box(ax, xh, 3.5, hw, 2.1, "4  Head, every hour",
-        "join 16 + 64 channels\nConv3d 1×3×3 → 32, ReLU\nConv 1×1 → 1 logit\nsigmoid → p(hour, i, j)\n\n"
-        f"{ST_PARAMS} parameters (now 63k)", JOINT, JOINT_EDGE, size=8.2)
+        "join 16 + 64 channels\nConv3d 1×3×3 → 32, ReLU\nConv 1×1 → 1 logit\nsigmoid → p(hour, i, j)\n"
+        f"+ auxiliary 2D head (training)\n{pred['n_par']:,} parameters", JOINT, JOINT_EDGE, size=8.2)
     arrow(ax, (xh + hw / 2, ye[0] - 0.05), (xh + hw / 2, 5.6))
     arrow(ax, (gx + gw, gy + gh / 2), (xh + hw / 2, 3.5), E.INK2, rad=0.25)
 
-    # ---- 5 output: 12 hourly maps
+    # ---- 5 output: 12 hourly maps, predicted
     xo, ow = 13.45, 4.35
     box(ax, xo, 3.95, ow, 4.65, "5  Output: 12 hourly maps", "", ICNF, ICNF_EDGE)
-    label(ax, xo + 0.15, 8.08, f"shown: target y (Gaussian σ = 1 cell, σ_t = {ST_SIGMA_T:.0f} h)", 7.8, E.INK2)
+    label(ax, xo + 0.15, 8.08, f"shown: prediction p (0–{ST_VMAX}), model not trained on 2015–2016", 7.8, E.INK2)
     tw, tg_ = 0.62, 0.08
     for k in range(12):
         rr, cc = divmod(k, 6)
         x0, y0 = xo + 0.2 + cc * (tw + tg_), 6.95 - rr * 1.0
-        a = thumb(fig, ax, x0, y0, tw, tw, y3d[k], E.SEQ_ORANGE, 0, 1, "")
+        a = thumb(fig, ax, x0, y0, tw, tw, pred["p3"][k], E.SEQ_ORANGE, 0, ST_VMAX, "")
         a.set_title(f"{6 + k:02d}–{7 + k:02d}", fontsize=7, color=E.INK2, pad=2)
     for q, name in zip(pair.itertuples(), "AB"):
         k = int(q.t_h)
         rr, cc = divmod(k, 6)
         label(ax, xo + 0.2 + cc * (tw + tg_) + tw / 2, 6.95 - rr * 1.0 - 0.15, name, 9, E.INK, ha="center", weight="bold")
+    (ta, sa), (tb, sb) = pred["peaks"]
     label(ax, xo + 0.15, 5.55,
-          f"A starts {pair['t_h'].iat[0]:.1f} h, B {pair['t_h'].iat[1]:.1f} h into the period (UTC hours shown);\n"
-          "0.8 cells apart: two separate peaks in (hour, i, j)", 7.8, E.INK2, va="top")
+          f"ICNF: A starts {pair['t_h'].iat[0]:.1f} h, B {pair['t_h'].iat[1]:.1f} h into the period, 0.8 cells apart\n"
+          f"model: two peaks, A at {ta:.1f} h (p {sa:.2f}), B at {tb:.1f} h (p {sb:.2f})", 7.8, E.INK2, va="top")
     label(ax, xo + 0.15, 4.85, "decode: 3D local maxima (3 h × 3 × 3 cells)\n→ points (lat, lon, hour, score)", 8.2, E.INK, va="top")
     arrow(ax, (xh + hw, 4.55), (xo, 5.2))
 
-    # ---- comparison with the current model
+    # ---- comparison with the 2D model
     cx, cw_ = xo, ow
-    box(ax, cx, 0.75, cw_, 2.85, "Compared with cnn3d_final", "", JOINT, JOINT_EDGE)
-    thumb(fig, ax, cx + 0.2, 1.75, 1.1, 1.1, y2d, E.SEQ_ORANGE, 0, 1, "")
-    label(ax, cx + 1.45, 2.3, "now: time is pooled away →\none 2D map: A and B merge\ninto one bump and one peak,\nso one of them is missed", 7.8, E.INK2)
-    label(ax, cx + 0.2, 1.2, "new: same encoder + decoder + per-hour head;\nevery ignition also gets an hour.\n≈ 2.3× training time per step", 7.8, E.INK2)
+    box(ax, cx, 0.75, cw_, 2.85, "Compared with cnn3d_final (same training data)", "", JOINT, JOINT_EDGE)
+    thumb(fig, ax, cx + 0.2, 1.75, 1.1, 1.1, pred["p2"], E.SEQ_ORANGE, 0, ST_VMAX, "")
+    label(ax, cx + 1.45, 2.3, f"time is pooled away → one 2D map:\nA and B merge into one bump,\n"
+          f"{pred['n2d']} peak (p {pred['s2d']:.2f}) for two fires,\nso one of them is missed", 7.8, E.INK2)
+    label(ax, cx + 0.2, 1.2, f"cnn3d_st: same encoder + decoder + per-hour head;\nevery ignition also gets an hour.\n"
+          f"{pred['n_par']:,} vs {pred['n_par2']:,} parameters, ≈ 2.1× time per step", 7.8, E.INK2)
 
     for ext in ("png", "pdf"):
         fig.savefig(FIG_M / f"model_cnn3d_st.{ext}", bbox_inches="tight")
     plt.close(fig)
-    print("figure: figures/model/model_cnn3d_st.png / .pdf (planned model)")
+    print(f"figure: figures/model/model_cnn3d_st.png / .pdf ({pred['n_par']:,} parameters, {pred['n_aux']:,} in the 2D head)")
+
+
+# ---------------------------------------------------------------- space-time model, detailed
+
+def st_internals(data):
+    """Input features (24, 7, H, W) of ST_PERIOD and the parameter count per block of ST_CKPT."""
+    m, cfg, _ = load_model(ST_CKPT, torch.device("cpu"))
+    xf, _, _, _ = data.sample(ST_PERIOD)
+    n = {k: sum(p.numel() for p in v.parameters()) for k, v in m.named_children()}
+    return features(xf, static_crop(data), cfg), n
+
+
+def fig_model_st_detail():
+    data = FireData()
+    first_h, _, _, pair, pred = st_example()
+    i0, j0 = int(round(pair["i_f"].iat[0] - pair["i_loc"].iat[0])), int(round(pair["j_f"].iat[0] - pair["j_loc"].iat[0]))
+    ff, n = st_internals(data)
+    s = pred["p3"].shape[-1]
+    frp = ff[:, 0, i0:i0 + s, j0:j0 + s]                 # normalised log FRP, 24 hourly steps
+    (ta, sa), (tb, sb) = pred["peaks"]
+
+    W, y0, y1 = 20, 5.95, 13.6
+    fig = plt.figure(figsize=(W, y1 - y0))
+    ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, W); ax.set_ylim(y0, y1); ax.axis("off")
+    ax.text(0.2, 13.4, "Space–time 3D CNN (cnn3d_st): from 24 hours of SEVIRI hotspots to one ignition map per hour",
+            fontsize=15, weight="bold", va="top", color=E.INK)
+    ax.text(0.2, 12.95, "Shapes are channels × time steps × H × W. Only the time axis is compressed; every layer keeps "
+                        "the full H × W grid. Example: validation period 2016-08-20 06–18 UTC, 11 × 11 cells around two "
+                        "fires (A, B) 0.8 cells apart; model trained without 2015–2016.", fontsize=9.3, va="top", color=E.INK2)
+
+    # ------------------------------------------------ 1 input
+    bx, by, bw, bh = 0.2, 6.15, 4.05, 6.3
+    box(ax, bx, by, bw, bh, "1  Input x", "24 hourly steps × 7 channels × H × W\n"
+        "H × W: 32 × 32 crop (training), 177 × 106 (full grid)\none hour = maximum of four 15-min SEVIRI scans",
+        SEV, SEV_EDGE, size=8.2)
+    time_bar(ax, bx + 0.15, 10.65, bw - 0.3, 24, 6, 18)
+    for t_, lab_ in ((0, "0 h"), (6, "6"), (18, "18"), (24, "24 h")):
+        label(ax, bx + 0.15 + t_ * (bw - 0.3) / 24, 10.5, lab_, 7, E.INK2, ha="center")
+    label(ax, bx + 0.15, 10.28, "6 h history · 12 h period (blue) · 6 h tail", 7.6, E.INK2)
+    chans = [("frp", "log(1 + FRP) / log(1 + 1100)"), ("confidence", "SEVIRI confidence / 100"),
+             ("detected", "1 if detected in the hour"), ("period", "1 inside the 12 h period"),
+             ("time", "step / 23, 0 → 1"), ("pt", "mainland Portugal mask (static)"),
+             ("persistent", "off-season pixel flag (static)")]
+    label(ax, bx + 0.15, 10.0, "channels", 8, E.INK, weight="bold")
+    for k, (c, d) in enumerate(chans):
+        yy = 9.72 - k * 0.24
+        label(ax, bx + 0.2, yy, c, 7.6, SEV_EDGE, family="monospace")
+        label(ax, bx + 1.35, yy, d, 7.6, E.INK2)
+    label(ax, bx + 0.15, 7.92, "frp channel of the example, maximum per 4 h (the E3 steps):", 7.6, E.INK2)
+    tw = 0.58
+    for k in range(6):
+        xx = bx + 0.18 + k * (tw + 0.06)
+        a = thumb(fig, ax, xx, 6.85, tw, tw, frp[4 * k:4 * k + 4].max(0), E.SEQ_ORANGE, 0, 1, "")
+        a.set_title(f"{4 * k}–{4 * k + 4} h", fontsize=6.5, color=E.INK2, pad=2)
+    label(ax, bx + 0.15, 6.5, "A starts at 12.2 h, B at 16.2 h of the window (ICNF)", 7.4, E.MUTED)
+
+    # ------------------------------------------------ 2 encoder / 3 decoder
+    bw2, bh2 = 2.75, 1.5
+    xe, xd, xm = 4.65, 8.35, 6.5
+    ye = [10.7, 8.85, 6.95]
+    enc = [("E1  Conv3d 3×3×3", "7 → 16 channels, ReLU\nout 16 × 24 × H × W (1 h steps)\nsees 3 h × 3 × 3 cells",
+            n["e1"], 24, xe),
+           ("E2  Conv3d, stride 2 in time", "16 → 32 channels, ReLU\nout 32 × 12 × H × W (2 h steps)\nsees 5 h × 5 × 5 cells",
+            n["e2"], 12, xe),
+           ("E3  Conv3d, stride 2 in time", "32 → 32 channels, ReLU\nout 32 × 6 × H × W (4 h steps)\nsees 9 h × 7 × 7 cells",
+            n["e3"], 6, xm)]
+    for k, (t, body, npar, nt, xx) in enumerate(enc):
+        box(ax, xx, ye[k], bw2, bh2, t, body, SEV, SEV_EDGE, size=7.8)
+        time_bar(ax, xx + 0.14, ye[k] + 0.13, bw2 - 0.28, nt, nt // 4, 3 * nt // 4, h=0.13)
+        label(ax, xx + bw2 - 0.12, ye[k] + bh2 - 0.2, f"{npar:,} p.", 7, SEV_EDGE, ha="right")
+    dec = [("D1  upsample + Conv3d", "↑ D2 to 24 steps, join E1 → 48 ch\nConv3d 3×3×3 → 16, ReLU\nout 16 × 24 × H × W (1 h)",
+            n["d1"], 24),
+           ("D2  upsample + Conv3d", "↑ E3 to 12 steps, join E2 → 64 ch\nConv3d 3×3×3 → 32, ReLU\nout 32 × 12 × H × W (2 h)",
+            n["d2"], 12)]
+    for k, (t, body, npar, nt) in enumerate(dec):
+        box(ax, xd, ye[k], bw2, bh2, t, body, ICNF, ICNF_EDGE, size=7.8)
+        time_bar(ax, xd + 0.14, ye[k] + 0.13, bw2 - 0.28, nt, nt // 4, 3 * nt // 4, h=0.13)
+        label(ax, xd + bw2 - 0.12, ye[k] + bh2 - 0.2, f"{npar:,} p.", 7, ICNF_EDGE, ha="right")
+    label(ax, xe, 12.38, "2  Encoder: compress time", 10, SEV_EDGE, weight="bold")
+    label(ax, xd, 12.38, "3  Decoder: restore hours", 10, ICNF_EDGE, weight="bold")
+    arrow(ax, (bx + bw, 9.4), (xe, ye[0] + bh2 / 2), SEV_EDGE)
+    arrow(ax, (xe + bw2 / 2, ye[0]), (xe + bw2 / 2, ye[1] + bh2), SEV_EDGE)
+    arrow(ax, (xe + bw2 / 2, ye[1]), (xm + 0.5, ye[2] + bh2), SEV_EDGE)
+    arrow(ax, (xm + bw2 - 0.5, ye[2] + bh2), (xd + bw2 / 2, ye[1]), ICNF_EDGE)
+    arrow(ax, (xd + bw2 / 2, ye[1] + bh2), (xd + bw2 / 2, ye[0]), ICNF_EDGE)
+    for k, nm in enumerate(("E1 → D1", "E2 → D2")):
+        arrow(ax, (xe + bw2, ye[k] + bh2 / 2), (xd, ye[k] + bh2 / 2), E.MUTED, lw=1.1)
+        label(ax, (xe + bw2 + xd) / 2, ye[k] + bh2 / 2 + 0.17, "skip", 7.6, E.MUTED, ha="center")
+        label(ax, (xe + bw2 + xd) / 2, ye[k] + bh2 / 2 - 0.17, "(timing)", 6.8, E.MUTED, ha="center")
+
+    # ------------------------------------------------ period, global context, head
+    xh, hw = 11.55, 2.75
+    box(ax, xh, ye[0], hw, bh2, "Keep the period", "hours 7–18 of D1 (the 12 h period)\n→ 16 × 12 × H × W\n"
+        "history and tail were context only", JOINT, JOINT_EDGE, size=7.8)
+    time_bar(ax, xh + 0.14, ye[0] + 0.13, hw - 0.28, 24, 6, 18, h=0.13)
+    arrow(ax, (xd + bw2, ye[0] + bh2 / 2), (xh, ye[0] + bh2 / 2), ICNF_EDGE)
+    box(ax, xh, ye[2], hw, bh2, "Global context", "max and mean of E3 over its 6 steps\n→ 64 × H × W (no time axis)\n"
+        "copied to all 12 hours · no weights", JOINT, JOINT_EDGE, size=7.8)
+    arrow(ax, (xm + bw2, ye[2] + bh2 / 2), (xh, ye[2] + bh2 / 2), E.INK2)
+    box(ax, xh, ye[1] - 0.15, hw, bh2 + 0.3, "4  Head, every hour",
+        f"join 16 + 64 = 80 channels\nConv3d 1×3×3 → 32, ReLU\nConv 1×1×1 → 1 logit, sigmoid\n→ p: 12 × H × W   ({n['head']:,} p.)",
+        JOINT, JOINT_EDGE, size=7.8)
+    arrow(ax, (xh + hw / 2, ye[0]), (xh + hw / 2, ye[1] + bh2 + 0.15))
+    arrow(ax, (xh + hw / 2, ye[2] + bh2), (xh + hw / 2, ye[1] - 0.15))
+
+    # ------------------------------------------------ 5 output
+    xo, ow = 14.75, 5.05
+    box(ax, xo, 7.55, ow, 4.9, "5  Output: 12 hourly ignition maps", "", ICNF, ICNF_EDGE)
+    label(ax, xo + 0.15, 12.0, f"p(hour, i, j) of the example, colour 0–{ST_VMAX}; A and B = ICNF start hours", 7.6, E.INK2)
+    tw, tg_ = 0.74, 0.08
+    for k in range(12):
+        rr, cc = divmod(k, 6)
+        x0, y0 = xo + 0.18 + cc * (tw + tg_), 10.75 - rr * 1.1
+        a = thumb(fig, ax, x0, y0, tw, tw, pred["p3"][k], E.SEQ_ORANGE, 0, ST_VMAX, "")
+        a.set_title(f"{6 + k:02d}–{7 + k:02d}", fontsize=6.8, color=E.INK2, pad=2)
+    for q, nm in zip(pair.itertuples(), "AB"):
+        rr, cc = divmod(int(q.t_h), 6)
+        label(ax, xo + 0.18 + cc * (tw + tg_) + tw / 2, 10.75 - rr * 1.1 - 0.14, nm, 8.5, E.INK, ha="center", weight="bold")
+    label(ax, xo + 0.15, 9.2,
+          "decode the maps into points:\n"
+          "1  3D local maxima over 3 h × 3 × 3 cells, p ≥ 0.05, ≤ 50 per period\n"
+          "2  position: probability-weighted 3 × 3 centroid in the peak hour\n"
+          "3  hour: parabola through the log p of the peak hour and its neighbours\n"
+          "4  cell → lat / lon (½ cell shift back before Dec 2017)\n"
+          "→ point (lat, lon, hour, score)", 7.6, E.INK, va="top", linespacing=1.4)
+    label(ax, xo + 0.15, 7.82, f"example: A ICNF {pair['t_h'].iat[0]:.1f} h → {ta:.1f} h (p {sa:.2f});  "
+          f"B ICNF {pair['t_h'].iat[1]:.1f} h → {tb:.1f} h (p {sb:.2f})", 7.6, ICNF_EDGE)
+    arrow(ax, (xh + hw, ye[1] + bh2 / 2), (xo, ye[1] + bh2 / 2 + 0.4))
+    ax.add_patch(FancyBboxPatch((xo, 6.15), ow, 1.2, boxstyle="round,pad=0,rounding_size=0.12", facecolor="white",
+                                edgecolor=E.MUTED, lw=1.0, ls="--"))
+    label(ax, xo + 0.15, 7.12, "Auxiliary 2D head (training only)", 8.4, E.INK, weight="bold")
+    label(ax, xo + 0.15, 6.62, f"on the global context: Conv 3×3, 64 → 32, ReLU; 1×1 → 1; old single 12 h map\n"
+          f"keeps the encoder good at 'where'; not used for predictions ({n['head2d']:,} p.)", 7.4, E.INK2)
+    label(ax, xh, 6.55, f"{sum(n.values()):,} parameters in total", 8.2, E.INK, weight="bold")
+
+    for ext in ("png", "pdf"):
+        fig.savefig(FIG_M / f"model_cnn3d_st_detail.{ext}", bbox_inches="tight")
+    plt.close(fig)
+    print(f"figure: figures/model/model_cnn3d_st_detail.png / .pdf ({sum(n.values()):,} parameters)")
 
 
 def main():
@@ -410,6 +581,7 @@ def main():
     fig_model("convlstm")
     fig_model("cnn3d")
     fig_model_st()
+    fig_model_st_detail()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,662 @@
+% =============================================================================
+%  Presentation: "Space-Time Ignition Maps from SEVIRI FRP" -- supervisor meeting, November 2026
+%  Second version of supervisor_meeting.tex (October 2026): current state with the space-time model
+%  cnn3d_st, the single test on 2024-2025, the error analysis (docs/evaluation_cnn3d_st.md) and the
+%  covariate plan (docs/covariates_cnn3d_st.md); methods log in docs/notes.md sections 7-9.
+%  Figures: figures/ (existing), figures/presentation/ (src/plot_presentation_figures.py),
+%  figures/model/model_cnn3d_st.png (src/plot_overview_diagrams.py),
+%  figures/spacetime/cases_all/ (src/plot_spacetime_examples.py --name all --per-case)
+%
+%  Compile from docs/presentation/:  latexmk -pdf supervisor_meeting_v2.tex
+% =============================================================================
+\documentclass[10pt,aspectratio=169]{beamer}
+
+% ------------------------------ Packages -------------------------------------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{appendixnumberbeamer}
+\graphicspath{{../../figures/}}
+
+% ------------------------------ Custom colors --------------------------------
+\definecolor{accent}{RGB}{35, 90, 130}
+\definecolor{soft}{RGB}{230, 238, 247}
+\definecolor{ember}{RGB}{200, 80, 30}
+\definecolor{good}{RGB}{30, 120, 75}
+
+% ------------------------------ Theme ----------------------------------------
+\usetheme[progressbar=frametitle, numbering=fraction, block=fill]{metropolis}
+\setbeamertemplate{navigation symbols}{}
+\setbeamercolor{progress bar}{fg=accent}
+\setbeamercolor{frametitle}{bg=accent}
+\setbeamercolor{title separator}{fg=accent}
+\setbeamercolor{alerted text}{fg=ember}
+\setbeamertemplate{page number in foot}[totalframenumber]
+
+\newcommand{\src}[1]{{\tiny\color{gray}#1}}
+\newcommand{\up}[1]{\textcolor{good}{#1}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{R}{>{\raggedleft\arraybackslash}l}
+
+% ------------------------------ Title page -----------------------------------
+\title{Space--Time Ignition Maps from SEVIRI Fire Radiative Power}
+\subtitle{Master thesis --- progress update, model evaluation and covariate plan}
+\author{Rafael Gufler}
+\date{24 November 2026}
+
+% =============================================================================
+\begin{document}
+% =============================================================================
+
+\begin{frame}[plain]
+  \titlepage
+\end{frame}
+
+% ---------------------------------------------------------------- Summary ----
+\begin{frame}{Since the last meeting}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \begin{block}{Done}
+      \small
+      \begin{itemize}
+        \item \textbf{Data 2004--2025}: SEVIRI 2020--25 (LSA SAF archive), ICNF as SGIF export 2001--25 (rekindle flag, cause, FWI)
+        \item \textbf{Space--time model \texttt{cnn3d\_st}}: one map per hour $\Rightarrow$ place \emph{and} ignition time
+        \item \textbf{Single test on 2024--2025} (new, unseen years)
+        \item Error analysis and ceilings; covariate review with a test plan
+      \end{itemize}
+    \end{block}
+    \column{0.5\textwidth}
+    \begin{exampleblock}{Headline (test 2024--2025)}
+      \small
+      \begin{itemize}
+        \item AP@10\,km \textbf{0.649} vs.\ 0.613 (2D model, same data) vs.\ 0.445 (rule)
+        \item Close pairs: recall 0.51 $\rightarrow$ \textbf{0.77}; already burning 0.70 $\rightarrow$ \textbf{0.88}
+        \item Ignition time: median error \textbf{0.33\,h}
+      \end{itemize}
+    \end{exampleblock}
+    \begin{alertblock}{To discuss}
+      \small
+      Label definition (re-flares, size) $\cdot$ covariates for objective (iv) $\cdot$ evaluation from now on (test is used)
+    \end{alertblock}
+  \end{columns}
+\end{frame}
+
+% =============================================================================
+\section{Data}
+% =============================================================================
+
+\begin{frame}{Data 2004--2025 and the new split}
+  \begin{columns}[c]
+    \column{0.5\textwidth}
+    \small
+    \begin{tabular}{@{}llr@{}}
+      \toprule
+      \textbf{Years} & \textbf{Role} & \textbf{Targets} \\
+      \midrule
+      2004--2014 & train & 1,979 \\
+      2015--2016 & validation (unchanged) & 403 \\
+      2017--2019 & train2 (old test) & 439 \\
+      2020--2023 & train3 (new SEVIRI) & 321 \\
+      \textbf{2024--2025} & \textbf{test, locked, used once} & \textbf{232} \\
+      \midrule
+      & total & 3,374 \\
+      \bottomrule
+    \end{tabular}\\[6pt]
+    \footnotesize
+    Final models: 2004--2023 (3,142 targets, +32\,\%). Old scores stay comparable (validation unchanged).
+    \column{0.5\textwidth}
+    \begin{block}{Checks before use}
+      \footnotesize
+      \begin{itemize}
+        \item Same grid and pixels as the old extract (0 differences); no step at the 2019/2020 join
+        \item \textbf{No new geo-referencing offset} in 2020--2025 (differences $\leq 0.05$ cell)
+        \item ICNF still Portuguese local time
+        \item SGIF = old ICNF table for 2001--2023 (every \texttt{fire\_id} identical); adds 2024--25
+        \item New fields: \textbf{rekindle flag} (7\,\% of targets), cause, FWI, land cover --- reporting only, never input
+      \end{itemize}
+    \end{block}
+    \begin{alertblock}{Tested and rejected}
+      \footnotesize
+      Cloud mask as input (no gain) $\cdot$ wind speed (no gain: it measures busy days)
+    \end{alertblock}
+  \end{columns}
+\end{frame}
+
+% =============================================================================
+\section{The space--time model}
+% =============================================================================
+
+\begin{frame}{Why a space--time output}
+  \centering
+  \includegraphics[width=0.94\linewidth]{time/time_target_analysis.png}\\[2pt]
+  \src{Train + validation targets 2004--2016 (2,382); (b) SEVIRI timing at the true ICNF location (best case).}
+  \small
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \begin{itemize}
+      \item \textbf{Close pairs}: 12\,\% of targets have another $\leq 2$ cells away in the same period; one 2D map has one peak for both. Start times differ by a median \textbf{1.6\,h}
+    \end{itemize}
+    \column{0.5\textwidth}
+    \begin{itemize}
+      \item \textbf{Ignition time} (asked for last meeting): ICNF start and first detection agree to $\approx$15\,min for isolated fires $\Rightarrow$ the ICNF time is a usable label
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Model: \texttt{cnn3d\_st}}
+  \centering
+  \includegraphics[width=\linewidth,height=0.86\textheight,keepaspectratio]{model/model_cnn3d_st.png}
+\end{frame}
+
+\begin{frame}{Targets, training and decoding}
+  \begin{columns}[T]
+    \column{0.33\textwidth}
+    \begin{block}{Target}
+      \footnotesize
+      \begin{itemize}
+        \item 12 hourly maps; Gaussian in space ($\sigma = 1$ cell) $\times$ time ($\sigma_t = 1$\,h) at the ICNF start
+        \item Positive voxels: $y \geq 0.667$ (every target has one)
+        \item Ignore discs over all hours; ``targets win'' only within $\pm 2\sigma_t$
+        \item Same focal loss + auxiliary 2D head
+      \end{itemize}
+    \end{block}
+    \column{0.33\textwidth}
+    \begin{block}{Training}
+      \footnotesize
+      \begin{itemize}
+        \item As \texttt{cnn3d\_final}: 32\,$\times$\,32 crops, 2 hard negatives, flips (spatial axes only)
+        \item Dev runs: 2004--14 + 2017--23, validated on 2015--16
+        \item Final: 2004--2023, 3 seeds, last epoch
+        \item 162k parameters, 2.1$\times$ step time; Mac + Colab with resume and device check
+      \end{itemize}
+    \end{block}
+    \column{0.33\textwidth}
+    \begin{block}{Decoding}
+      \footnotesize
+      \begin{itemize}
+        \item 3D local maxima (3\,h $\times$ 3 $\times$ 3) $\rightarrow$ (lat, lon, hour, score)
+        \item Hour: log-parabola through 3 hourly values
+        \item \textbf{Combined time}: first-detection rule if the place was quiet $\geq 12$\,h and the rule agrees with the model within 1.5\,h, else model time
+        \item Fixed on validation (cross-year) before the test
+      \end{itemize}
+    \end{block}
+  \end{columns}
+\end{frame}
+
+% =============================================================================
+\section{Results}
+% =============================================================================
+
+\begin{frame}{Validation 2015--2016: the target is the gain, not the data}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \renewcommand{\arraystretch}{1.12}
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    \textbf{3 seeds, trained without 2015--16} & \textbf{AP @ 5 / 10\,km} & \textbf{close pairs @ 10} & \textbf{already burning @ 10} \\
+    \midrule
+    2D \texttt{cnn3d\_final}, 2004--2014 & 0.635 / 0.704 & 0.44 & 0.70 \\
+    2D \texttt{cnn3d\_final}, all non-test years & 0.633 / 0.706 & 0.46 & 0.70 \\
+    \texttt{cnn3d\_st}, 2004--2014 (1 seed) & 0.646 / 0.731 & 0.65 & 0.84 \\
+    \texttt{cnn3d\_st}, all non-test years & \textbf{0.663 / 0.740} & \textbf{0.74} & \textbf{0.86} \\
+    \bottomrule
+  \end{tabular}
+  \vspace{10pt}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \footnotesize
+    \begin{tabular}{@{}lcc@{}}
+      \toprule
+      \textbf{Difference (95\,\% period bootstrap)} & \textbf{$\Delta$AP@5} & \textbf{$\Delta$AP@10} \\
+      \midrule
+      \texttt{st} $-$ 2D, same data & \up{+0.030} & \up{+0.034} \\
+       & {\tiny[+0.006, +0.053]} & {\tiny[+0.016, +0.051]} \\[2pt]
+      2D: more years & $-$0.002 & +0.002 \\
+      \texttt{st}: more years (1 seed ref.) & +0.017 & +0.009 \\
+      \bottomrule
+    \end{tabular}
+    \column{0.44\textwidth}
+    \footnotesize
+    \begin{itemize}
+      \setlength{\itemsep}{2pt}
+      \item The space--time target is the first change since the geo-fix that moves AP clearly beyond the seed spread
+      \item The gain sits where designed: pairs and new fires next to active ones
+      \item 2D in-pair recall stays 0.46 even on its own training years: a limit of the target
+      \item The new LSA SAF years do not hurt either model
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Single test 2024--2025 (run once)}
+  \centering
+  \includegraphics[width=0.86\linewidth]{presentation/test_summary_2025.png}\\[2pt]
+  \footnotesize
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \begin{itemize}
+      \item \texttt{cnn3d\_st} $-$ 2D, same data: \up{+0.025} [$-$0.004, +0.054] @ 5\,km, \up{+0.036} [+0.004, +0.066] @ 10\,km --- replicates validation
+      \item Point $\leq 10$\,km for \textbf{97\,\%} of the targets
+    \end{itemize}
+    \column{0.5\textwidth}
+    \begin{itemize}
+      \item Same F1 at one operating point (0.65); \texttt{st} more precise (0.68 vs.\ 0.63), 0.10 false alarms/day
+      \item All methods lower than on validation, the rule too: 2025 is the hardest year (megafires)
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Ignition time (test 2024--2025, hits @ 10\,km)}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \renewcommand{\arraystretch}{1.2}
+  \begin{tabular}{@{}lcccccc@{}}
+    \toprule
+    \textbf{Method, time} & \textbf{median $|\Delta t|$} & \textbf{$\leq 1$\,h} & \textbf{AP $\tau$=1 / 2\,h} & \textbf{isolated} & \textbf{pair} & \textbf{already burning} \\
+    \midrule
+    nucleus birth, own time & 0.40\,h & 74\,\% & 0.278 / 0.354 & & 0.48\,h & 2.05\,h \\
+    2D + first-detection rule & 0.30\,h & 72\,\% & 0.415 / 0.493 & 0.27\,h & 0.22\,h & 3.01\,h \\
+    \texttt{cnn3d\_st}, own time & 0.46\,h & 72\,\% & 0.477 / 0.575 & 0.37\,h & 1.24\,h & \textbf{1.46\,h} \\
+    \texttt{cnn3d\_st}, \textbf{combined} & \textbf{0.33\,h} & 72\,\% & \textbf{0.489 / 0.582} & \textbf{0.27\,h} & 1.23\,h & 1.69\,h \\
+    \bottomrule
+  \end{tabular}
+  \vspace{16pt}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \footnotesize
+    \begin{itemize}
+      \setlength{\itemsep}{4pt}
+      \item \textbf{Place and time together}: \texttt{cnn3d\_st} +0.07 to +0.09 AP over the 2D model --- twice its place-only gain
+      \item The rule is unbeatable on fresh, isolated fires ($\approx$ 15\,min, the label floor); the model wins where the first detection belongs to an older fire
+    \end{itemize}
+    \column{0.5\textwidth}
+    \footnotesize
+    \begin{itemize}
+      \setlength{\itemsep}{4pt}
+      \item The combined time keeps both: rule where it confirms the model, model elsewhere
+      \item Under cloud SEVIRI sees fires $\approx 2$\,h late; the model time is then just as late
+      \item Small subgroups: 17 pairs, 43 already burning
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Example prediction: close pair (2016-09-05, 18 UTC)}
+  \centering
+  \includegraphics[width=\linewidth]{spacetime/cases_all/1_close_pair.png}\\[2pt]
+  \raggedright
+  {\footnotesize\textcolor{accent}{\textbf{Case:}} a target $\leq 2$ cells from another target of the same 12\,h period, found by \texttt{cnn3d\_st} and missed by the 2D model (random pick among such targets).}\\[4pt]
+  \small
+  \begin{itemize}
+    \item Two targets $\leq 2$ cells apart: \texttt{cnn3d\_st} finds \textbf{both} (points at 6.3\,h and 10.7\,h), the 2D model only one
+    \item B (next to an active fire) is timed well ($-$0.5\,h); A shares the hourly curve with B and gets B's hour (+4.5\,h): place right, time wrong
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Example prediction: new fire next to an active one (2016-09-05, 06 UTC)}
+  \centering
+  \includegraphics[width=\linewidth]{spacetime/cases_all/2_already_burning.png}\\[2pt]
+  \raggedright
+  {\footnotesize\textcolor{accent}{\textbf{Case:}} ``already burning'': a target with a SEVIRI detection $\leq 1.5$ cells away in the 6\,h before its ICNF start, found by \texttt{cnn3d\_st}.}\\[4pt]
+  \small
+  \begin{itemize}
+    \item Both models hit both targets
+    \item A, a fresh fire, is timed well ($-$0.7\,h); B starts next to an active fire, and both the model and the rule follow the older fire ($-$4.1 / $-$4.5\,h)
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Example prediction: outbreak, 31 targets (2016-08-07, 06 UTC)}
+  \centering
+  \includegraphics[width=\linewidth]{spacetime/cases_all/3_outbreak.png}\\[2pt]
+  \raggedright
+  {\footnotesize\textcolor{accent}{\textbf{Case:}} the validation period with the most targets.}\\[4pt]
+  \small
+  \begin{itemize}
+    \item \texttt{cnn3d\_st} 20 hits, 2D model 18; 5 false alarms each; every point carries its hour
+    \item The labelled misses A--E are close pairs inside burning areas: the hourly curves peak near the right hours but below the threshold
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Example prediction: fresh, isolated fire (2016-08-02, 06 UTC)}
+  \centering
+  \includegraphics[width=\linewidth]{spacetime/cases_all/4_fresh_isolated_fire_found_by_both.png}\\[2pt]
+  \raggedright
+  {\footnotesize\textcolor{accent}{\textbf{Case:}} a period with a single target, no detection nearby in the 6\,h before its start, no other fire $\geq 10$\,ha within 20\,km and $\pm 72$\,h, found by both models.}\\[4pt]
+  \small
+  \begin{itemize}
+    \item The easy case: one fire, found by both models
+    \item Model time +0.1\,h, first-detection rule +0.3\,h: at the label floor
+  \end{itemize}
+\end{frame}
+
+% =============================================================================
+\section{Evaluation: limits and failures}
+% =============================================================================
+
+\begin{frame}{The model finds the fires; the ranking is what is left}
+  \centering
+  \includegraphics[width=0.94\linewidth]{error_analysis/ceilings_errors.png}
+  \footnotesize
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \begin{itemize}
+      \item With all points: 97\,\% of the test targets found (ceiling of the target itself 98.7\,\%); at the threshold 63\,\% at 68\,\% precision
+      \item $\geq 86$\,\% of misses are \textbf{found but scored too low}: weak fires (1--5 detections, 50--100\,ha) and new fires inside burning areas
+    \end{itemize}
+    \column{0.5\textwidth}
+    \begin{itemize}
+      \item $\approx 90$\,\% of the false alarms are \textbf{real fire activity the label does not count}: re-flares of the last 72\,h, rekindle records, fires $< 10$\,ha
+      \item ``No ICNF record'' rises in 2024--25 because ICNF recorded 2.5--3$\times$ fewer small fires and rekindles
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{How far it can go at SEVIRI resolution}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \includegraphics[width=\linewidth]{error_analysis/ceilings_ap.png}\\
+    \src{AP @ 10\,km if classes of false alarms counted as neutral (upper bounds).}
+    \column{0.48\textwidth}
+    \footnotesize
+    \begin{itemize}
+      \item ICNF position error bounded at $\leq 1.1$ (E--W) / 1.5\,km (N--S)
+      \item \textbf{1\,km pixels (MTG FCI, since 2025)}: own peak for 89\,\% instead of 59\,\% of close pairs; quantisation 1.5 $\rightarrow$ 0.5\,km
+      \item Below $\sim$1\,km the ICNF labels, not the sensor, become the limit
+    \end{itemize}
+  \end{columns}
+  \vspace{4pt}
+  \scriptsize
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}L{0.24\textwidth}L{0.2\textwidth}L{0.2\textwidth}L{0.3\textwidth}@{}}
+    \toprule
+    \textbf{Quantity} & \textbf{Now (test / val)} & \textbf{Ceiling} & \textbf{Set by} \\
+    \midrule
+    median error of hits @ 5\,km & 1.83 / 2.02\,km & 1.5--1.6\,km & 3\,km pixels, ICNF accuracy \\
+    targets with a point $\leq 10$\,km & 0.97 / 0.96 & 0.99 / 0.97 & pairs $< 1.5$\,h and $< 1$ cell apart \\
+    AP @ 10\,km & 0.65 / 0.74 & 0.77 / 0.87 (neutral) & the label: re-flares, size \\
+    fires $\geq 50$\,ha with a point $\leq 10$\,km & 86\,\% (96\,\% of area) & 81--83\,\% seen by SEVIRI in their first 6\,h & detection limit, cloud, smoke; the few \% above: points of neighbouring fires \\
+    time error, isolated fires & 0.27\,h & $\approx 0.25$\,h & ICNF alert vs.\ first scan \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{Why it fails, and what to change}
+  \begin{columns}[c]
+    \column{0.4\textwidth}
+    \begin{block}{Reasons}
+      \footnotesize
+      \begin{enumerate}
+        \item \textbf{Old vs.\ new}: the 24\,h window hides yesterday; a re-flare looks like an ignition
+        \item \textbf{Size is not in the first hours}: score follows FRE, not burned area
+        \item \textbf{Resolution}: one cell and $< 1.5$\,h cannot be separated
+        \item \textbf{Sensor misses}: cloud, smoke, detection limit delay the first detection
+        \item \textbf{Decoding}: secondary bumps over the hours $\rightarrow$ duplicates (5\,\% of false alarms)
+      \end{enumerate}
+    \end{block}
+    \column{0.58\textwidth}
+    \scriptsize
+    \setlength{\tabcolsep}{3pt}
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabular}{@{}L{0.55\linewidth}L{0.42\linewidth}@{}}
+      \toprule
+      \textbf{Change} & \textbf{Evidence / effect} \\
+      \midrule
+      Seed ensemble + log-parabola decoding & val: +0.01 AP, $-$0.19\,km (measured) \\
+      Reactivation-neutral protocol next to the primary & AP 0.74 $\rightarrow$ 0.87 (ceiling) \\
+      Size-aware targets (10--50\,ha channel, log-area per peak) & weak fires = 42--48\,\% of misses \\
+      Reactivation output (rekindles + satellite history) & 55--77\,\% of false alarms burned before \\
+      Full time resolution in the decoder & time 0.37 vs.\ 0.25\,h, duplicates \\
+      Terrain-parallax label correction (DEM) & +0.74\,km south offset \\
+      ICNF position error from VIIRS 375\,m & turns the bound into a number \\
+      \bottomrule
+    \end{tabular}\\[4pt]
+    \footnotesize
+    Not now: bigger networks, 15-min steps, wind/cloud channels.
+  \end{columns}
+\end{frame}
+
+% =============================================================================
+\section{Covariates (objective iv)}
+% =============================================================================
+
+\begin{frame}{Covariates: what they can and cannot fix}
+  \scriptsize
+  \begin{tabular}{@{}L{0.3\textwidth}L{0.22\textwidth}L{0.42\textwidth}@{}}
+    \toprule
+    \textbf{Weakness} & \textbf{Size} & \textbf{Covariate that carries it} \\
+    \midrule
+    Weak fires scored low & 42--48\,\% of misses & fire danger, fuel type/continuity, access, terrain \\
+    Small / unrecorded fires as false alarms & 25--49\,\% of false alarms & land cover, population, season, fire danger \\
+    Re-flares, rekindle records & 43--64\,\% of false alarms & only via a reactivation output (Drought Code, humidity) \\
+    New fire next to an active one & 22--23\,\% of misses & wind direction, slope, aspect \\
+    Early / late starts in the period & recall 0.51--0.61 vs.\ 0.76 & time context (hour, season, period type) \\
+    Residual southward offset & +0.74\,km & DEM (parallax label correction) \\
+    Merged pairs & $< 1.5$\,h, $< 1$ cell & none (finer sensor only) \\
+    \bottomrule
+  \end{tabular}\\[6pt]
+  \begin{alertblock}{Already tested, not repeated}
+    \footnotesize
+    Cloud (no-go) $\cdot$ wind speed (no-go: measures busy days) $\cdot$ satellite history before the window as a score feature (no gain). Wind \emph{direction} never tested.
+  \end{alertblock}
+\end{frame}
+
+\begin{frame}{Covariate candidates, test before training}
+  \begin{columns}[c]
+    \column{0.6\textwidth}
+    \footnotesize
+    \setlength{\tabcolsep}{3pt}
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabular}{@{}rL{0.56\linewidth}L{0.34\linewidth}@{}}
+      \toprule
+      & \textbf{Covariate} & \textbf{Basis} \\
+      \midrule
+      1 & Time context: hour, season, period type & start-hour effect \\
+      2 & Population, road and fire-station distance & Moreira 2010 \\
+      3 & Land cover: fuel type, continuity (CLC) & Nunes 2005; Amraoui 2013 \\
+      4 & Fire Weather Index (CEMS, daily) & DaCamara 2014 \\
+      5 & DEM: parallax, slope, roughness & Liu 2024 \\
+      6 & Suppression load (simultaneous fires) & Rodrigues 2019 \\
+      7 & Hourly wind vector, VPD (ERA5-Land) & Rothermel 1972 \\
+      8 & Polar active fires (MODIS, VIIRS) & Freeborn 2014 \\
+      9--11 & Fuel age, NDVI anomaly, water edge & \\
+      \bottomrule
+    \end{tabular}
+    \column{0.38\textwidth}
+    \begin{block}{Protocol T0 (no training)}
+      \footnotesize
+      Re-score the cached validation points of \texttt{cnn3d\_st\_all} with the covariate (fit on 2015, apply to 2016 and back), period bootstrap.\\[2pt]
+      \textbf{GO}: $\Delta$AP@10 $\geq$ +0.02, interval $> 0$ $\Rightarrow$ 3-seed input ablation.\\
+      \textbf{WEAK}: $\geq$ +0.01 $\Rightarrow$ only in the objective-(iv) ablation.
+    \end{block}
+  \end{columns}
+\end{frame}
+
+% =============================================================================
+\section{Discussion}
+% =============================================================================
+
+\begin{frame}{Open points for discussion}
+  \small
+  \begin{columns}[T]
+    \column{0.33\textwidth}
+    \begin{block}{Label and protocol}
+      \footnotesize
+      \begin{itemize}
+        \item Report a \textbf{reactivation-neutral} protocol next to the primary one?
+        \item \textbf{Size-aware targets}: size as an output (objective i/v)?
+        \item Time label: ICNF alert or first detectable hour?
+        \item Rekindles: reporting only, or change the labels?
+      \end{itemize}
+    \end{block}
+    \column{0.33\textwidth}
+    \begin{block}{Evaluation and data}
+      \footnotesize
+      \begin{itemize}
+        \item The test is used: \textbf{leave-years-out folds} (or 2026) for every further change
+        \item \textbf{MTG FCI} 1\,km / 10\,min as outlook or extension?
+        \item VIIRS to measure the ICNF position error?
+      \end{itemize}
+    \end{block}
+    \column{0.33\textwidth}
+    \begin{block}{Next steps --- priority?}
+      \footnotesize
+      \begin{itemize}
+        \item Covariate tests stage 1--2, then ablations (obj.\ iv)
+        \item Size / reactivation outputs
+        \item Model 2 (U-TAE) + explainability (obj.\ v)
+        \item Writing
+      \end{itemize}
+    \end{block}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[plain]
+  \vfill
+  \centering
+  {\Huge\bfseries Discussion}\\[1em]
+  \footnotesize
+  \textit{Space--Time Ignition Maps from SEVIRI Fire Radiative Power}
+  \vfill
+\end{frame}
+
+% =============================================================================
+\appendix
+\begin{frame}[standout]Appendix\end{frame}
+% =============================================================================
+
+\begin{frame}{A1 --- Status against the proposal objectives}
+  \small
+  \begin{tabular}{@{}L{0.34\textwidth}L{0.14\textwidth}L{0.44\textwidth}@{}}
+    \toprule
+    \textbf{Objective} & \textbf{Status} & \textbf{Detail} \\
+    \midrule
+    (i) Dataset: FRP + environment & partial & FRP 2004--2025 done; covariates planned and costed \\
+    (ii) Design / evaluate architectures & largely done & ConvLSTM, 3D CNN, space--time 3D CNN on test; Transformer open \\
+    (iii) Compare modelling strategies & done & raw vs.\ clustered, recurrent vs.\ conv., 2D vs.\ space--time, losses, data \\
+    (iv) Environmental variables & \textcolor{ember}{planned} & candidates, test protocol and cost (Nov 23) \\
+    (v) Robustness, accuracy, interpretability & partial & subgroups, years, ceilings, failure analysis; XAI open \\
+    New: ignition time & done & median error 0.33\,h on test \\
+    Extension to Europe & \textcolor{ember}{not started} & optional; MTG FCI as an alternative outlook \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{A2 --- Precision--recall curves, test 2024--2025}
+  \centering
+  \includegraphics[width=0.8\linewidth]{final_2023/test_pr.png}\\[4pt]
+  \footnotesize
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    & \textbf{trained on} & \textbf{AP @ 5\,km} & \textbf{AP @ 10\,km} & \textbf{false alarms/day} \\
+    \midrule
+    nucleus birth & -- & 0.409 & 0.445 & 0.16 \\
+    \texttt{cnn3d\_final} & 2004--2016 & 0.557 $\pm$ 0.012 & 0.603 $\pm$ 0.008 & 0.14 \\
+    \texttt{conv\_final} & 2004--2016 & 0.578 $\pm$ 0.021 & 0.619 $\pm$ 0.029 & 0.07 \\
+    \texttt{cnn3d\_final} & 2004--2023 & 0.570 $\pm$ 0.019 & 0.613 $\pm$ 0.012 & 0.13 \\
+    \texttt{cnn3d\_st} & 2004--2023 & \textbf{0.595 $\pm$ 0.018} & \textbf{0.649 $\pm$ 0.017} & 0.10 \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{A3 --- Localisation ceiling}
+  \begin{columns}[T]
+    \column{0.55\textwidth}
+    \includegraphics[width=\linewidth]{error_analysis/ceilings_radius.png}
+    \column{0.43\textwidth}
+    \footnotesize
+    \begin{tabular}{@{}lcc@{}}
+      \toprule
+      \textbf{Median distance to ICNF} & \textbf{val} & \textbf{test} \\
+      \midrule
+      pixel quantisation & 1.52 & 1.57 \\
+      oracle: nearest detected cell & 1.61 & 1.61 \\
+      FRP centroid, first slot & 2.46 & 2.02 \\
+      nucleus birth, hits @ 5\,km & 2.19 & 1.68 \\
+      \texttt{cnn3d\_final} hits @ 5\,km & 2.00 & 2.04 \\
+      \texttt{cnn3d\_st} hits @ 5\,km & 2.02 & 1.83 \\
+      + ensemble, log-parabola & 1.82 & -- \\
+      \bottomrule
+    \end{tabular}\\[4pt]
+    The space--time model does not localise better than the 2D model; its gain is in finding and separating fires.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{A4 --- Recall at the threshold vs.\ with all points}
+  \centering
+  \includegraphics[width=\linewidth]{error_analysis/ceilings_signal.png}\\[4pt]
+  \small
+  Every bin is found ($\approx 0.95$ with all points); weak and late signals fall below the threshold.
+\end{frame}
+
+\begin{frame}{A5 --- Failure examples on the test years (descriptive)}
+  \centering
+  \includegraphics[width=\linewidth]{error_analysis/cases/test_1_weak_signal.png}\\[1pt]
+  \includegraphics[width=\linewidth]{error_analysis/cases/test_2_active_fire.png}\\
+  \src{Final runs, after the single test; nothing chosen on them. Weak signal: a 65\,ha fire, score 0.38 at threshold 0.42 $\cdot$ a 13,526\,ha fire that starts inside a burning complex, score 0.23. (b) = every detection within 7 cells, distance vs.\ time, from 72\,h before the period.}
+\end{frame}
+
+\begin{frame}{A6 --- Re-flare and close pair on the test years (descriptive)}
+  \centering
+  \includegraphics[width=\linewidth]{error_analysis/cases/test_4_reflare.png}\\[1pt]
+  \includegraphics[width=\linewidth]{error_analysis/cases/test_3_close_pair.png}\\
+  \src{Re-flare: the place burned on each of the three days before the window, no ICNF record, flagged as a new ignition (0.52) $\cdot$ close pair: three targets within 1--2 cells and 2.3\,h, one peak serves two.}
+\end{frame}
+
+\begin{frame}{A7 --- Decoding options (validation, no retraining)}
+  \small
+  \begin{tabular}{@{}lccccc@{}}
+    \toprule
+    \textbf{Decoding} & \textbf{AP @ 5 / 10} & \textbf{AP $\tau$=2\,h} & \textbf{error @ 5\,km} & \textbf{pairs @ 10} & \textbf{points} \\
+    \midrule
+    D1, 3D peaks (default) & 0.663 / 0.740 & 0.595 & 2.01\,km & 0.74 & 5,791 \\
+    D1, log-parabola position & 0.665 / 0.740 & 0.595 & 1.86\,km & 0.74 & 5,791 \\
+    D1, duplicate window $\pm$2\,h & 0.663 / 0.741 & 0.594 & 1.99\,km & 0.68 & 5,021 \\
+    D1, noisy-OR score & 0.659 / 0.736 & 0.590 & 2.00\,km & 0.72 & 5,791 \\
+    D1, score $\times$ 2D head & 0.651 / 0.730 & 0.587 & 2.01\,km & 0.73 & 5,791 \\
+    3-seed ensemble + log-parabola & \textbf{0.675 / 0.751} & \textbf{0.603} & \textbf{1.82\,km} & 0.71 & 5,057 \\
+    \bottomrule
+  \end{tabular}\\[6pt]
+  \footnotesize
+  The ensemble with log-parabola decoding is the only clear gain. To use it in a thesis number it must be fixed before a new test (leave-years-out folds or 2026), not applied to 2024--2025 after the fact.
+\end{frame}
+
+\begin{frame}{A8 --- Covariates: pitfalls for any implementation}
+  \small
+  \begin{enumerate}
+    \item \textbf{Frame}: before 2017-12-01 the detections are half a cell north-west of the geography; sample static maps at the shifted position, or a 1.6 / 2.3\,km misalignment remains
+    \item \textbf{Flips}: vector channels (wind $u$, $v$; aspect) must change sign with the image flips
+    \item \textbf{Only information before the end of the window}: e.g.\ CLC class 3.3.4 shows fires burnt within a year of imaging; use an epoch imaged before the period
+    \item \textbf{No ICNF in the input}: FWI of the SGIF records and ICNF burned-area maps cannot be inputs
+    \item \textbf{Location memory}: static maps make cells recognisable; report by region, spatial block check
+    \item \textbf{One group at a time}: gains have not stacked before; in WildfireSpreadTS all features together scored lower than a subset
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{A9 --- Reminder: the 2D framing (October)}
+  \centering
+  \includegraphics[width=0.88\linewidth]{pipeline/sample_labels.png}\\[2pt]
+  \small
+  One sample = one 12\,h period; input 6\,h history + 12\,h + 6\,h tail, hourly steps, 7 channels; Gaussian target ($\sigma = 1$ cell) at every ignition; ignore regions for 10--50\,ha and unseen fires, Spain. \texttt{cnn3d\_st} keeps all of this and adds the hour.
+\end{frame}
+
+\begin{frame}{A10 --- Key references (new since October)}
+  \scriptsize
+  \begin{itemize}
+    \item Cioppa, A., et al.\ (2020). A context-aware loss function for action spotting in soccer videos. \textit{CVPR}.
+    \item DaCamara, C.\ C., et al.\ (2014). Calibration of the Fire Weather Index over Mediterranean Europe based on fire activity retrieved from MSG satellite imagery. \textit{Int.\ J.\ Wildland Fire}, 23(7).
+    \item Gerard, S., Zhao, Y., \& Sullivan, J.\ (2023). WildfireSpreadTS: a dataset of multi-modal time series for wildfire spread prediction. \textit{NeurIPS Datasets \& Benchmarks}.
+    \item Huot, F., et al.\ (2022). Next Day Wildfire Spread: a machine learning dataset to predict wildfire spreading from remote-sensing data. \textit{IEEE TGRS}, 60.
+    \item Liu, T., et al.\ (2024). Systematically tracking the hourly progression of large wildfires using GOES satellite observations (GOFER). \textit{Earth Syst.\ Sci.\ Data}, 16.
+    \item Moreira, F., et al.\ (2010). Size-dependent pattern of wildfire ignitions in Portugal: when do ignitions turn into big fires? \textit{Landscape Ecol.}, 25(9).
+    \item Paugam, R., Filippi, J.-B., Benali, A., et al.\ (2026). Leveraging MTG-FCI fire observations for event-based fire behavior monitoring. arXiv:2606.06016.
+    \item Schmetz, J., et al.\ (2002). An introduction to Meteosat Second Generation (MSG). \textit{Bull.\ Amer.\ Meteor.\ Soc.}, 83(7).
+    \item Vitolo, C., et al.\ (2020). ERA5-based global meteorological wildfire danger maps. \textit{Scientific Data}, 7.
+    \item Zhang, F., et al.\ (2020). Distribution-aware coordinate representation for human pose estimation (DARK). \textit{CVPR}.
+    \item Zhou, X., Wang, D., \& Krähenbühl, P.\ (2019). Objects as points. arXiv:1904.07850.
+    \item Zhu, W., \& Beroza, G.\ C.\ (2019). PhaseNet: a deep-neural-network-based seismic arrival-time picking method. \textit{Geophys.\ J.\ Int.}, 216.
+  \end{itemize}
+\end{frame}
+
+\end{document}

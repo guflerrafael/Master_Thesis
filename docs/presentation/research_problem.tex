@@ -1,0 +1,96 @@
+% =============================================================================
+%  Presentation: research problem and objectives of the master thesis
+%  "Deep Learning for Wildfire Ignition Point Estimation from Spatiotemporal
+%   Fire Radiative Power Observations"
+%  Objectives follow the thesis proposal (infos.txt).
+%
+%  Compile from docs/presentation/:  latexmk -pdf research_problem.tex
+% =============================================================================
+\documentclass[10pt,aspectratio=169]{beamer}
+
+% ------------------------------ Packages -------------------------------------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+
+% ------------------------------ Custom colors --------------------------------
+\definecolor{accent}{RGB}{35, 90, 130}
+\definecolor{soft}{RGB}{230, 238, 247}
+
+% ------------------------------ Theme ----------------------------------------
+\usetheme[progressbar=frametitle, numbering=fraction, block=fill]{metropolis}
+\setbeamertemplate{navigation symbols}{}
+\setbeamercolor{progress bar}{fg=accent}
+\setbeamercolor{frametitle}{bg=accent}
+\setbeamercolor{title separator}{fg=accent}
+\setbeamercolor{alerted text}{fg=accent}
+\setbeamertemplate{page number in foot}[totalframenumber]
+
+% ------------------------------ Title page -----------------------------------
+\title{Deep Learning for Wildfire Ignition Point Estimation from Spatiotemporal Fire Radiative Power Observations}
+\subtitle{Master thesis}
+\author{Rafael Gufler}
+\institute{\begin{tabular}{@{}ll@{}}Supervisors: & Luis Gimeno Sotelo (DCM-FCUL, CEAUL) \\ & Carlos da Câmara (DCTE-FCUL, IDL)\end{tabular}}
+\date{November 2026}
+
+% =============================================================================
+\begin{document}
+% =============================================================================
+
+% ---------------------------------------------------------------- Cover ------
+\begin{frame}[plain]
+  \titlepage
+\end{frame}
+
+% ---------------------------------------------------- 1. Research problem ----
+\begin{frame}{Research Problem}
+  \vfill
+  \begin{block}{Problem statement}
+    \large
+    Wildfires are dynamic spatiotemporal phenomena, and while deep learning is increasingly used to detect
+    fires and forecast their spread, it is not yet established how it can exploit the 15-minute satellite
+    observations of \textbf{Fire Radiative Power} to learn the patterns of fire propagation and relate them to key
+    wildfire attributes, above all the \textbf{ignition location}.
+  \end{block}
+  \vfill
+\end{frame}
+
+% ---------------------------------------------------- 2. Research objectives -
+\begin{frame}{Research Objectives}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.52\textwidth}
+    \begin{alertblock}{Overall goal}
+      \footnotesize
+      \begin{minipage}[t][1.75cm][t]{0.97\linewidth}\raggedright
+      Develop and evaluate deep learning models that \textbf{estimate where and when wildfires started} from
+      sequences of SEVIRI Fire Radiative Power observations, using Portugal's official ignition records as
+      ground truth, and establish how accurately and robustly this works.
+      \end{minipage}
+    \end{alertblock}
+    \column{0.45\textwidth}
+    \begin{exampleblock}{Expected outcome}
+      \footnotesize
+      \begin{minipage}[t][1.75cm][t]{0.97\linewidth}\raggedright
+      An \textbf{interpretable framework} that reconstructs wildfire origins from remotely sensed observations,
+      supporting future tools for wildfire monitoring, reconstruction and decision-making.
+      \end{minipage}
+    \end{exampleblock}
+  \end{columns}
+  \vspace{4pt}
+  \begin{block}{Specific objectives}
+    \footnotesize
+    \begin{enumerate}
+      \setlength{\itemsep}{1pt}\setlength{\topsep}{0pt}
+      \item[(i)] Develop a \textbf{spatiotemporal dataset} integrating FRP observations with complementary environmental information
+      \item[(ii)] Design and evaluate \textbf{deep learning architectures} for modelling wildfire evolution from sequential satellite observations
+      \item[(iii)] Assess different \textbf{modelling strategies} for extracting information from FRP time series
+      \item[(iv)] Quantify the contribution of \textbf{environmental variables} (topography, land cover, fuel, meteorology) to model performance
+      \item[(v)] Evaluate the \textbf{robustness, accuracy and interpretability} of the methods across different wildfire scenarios
+    \end{enumerate}
+  \end{block}
+\end{frame}
+
+\end{document}
